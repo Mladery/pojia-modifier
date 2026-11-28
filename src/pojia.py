@@ -44,8 +44,8 @@ import zlib
 # 0. 常量与运行时开关
 # ---------------------------------------------------------------------------
 
-VERSION = "1.04.3"              # 护照里只存这个，纯数字
-DISPLAY_VERSION = "1.04.3-beta"  # 界面上给人看的：跟 Release tag 一致
+VERSION = "1.04.4"              # 护照里只存这个，纯数字
+DISPLAY_VERSION = "1.04.4-beta"  # 界面上给人看的：跟 Release tag 一致
 APP = "POJIA"                   # 护照里的 tool 字段，磁盘契约，别改
 DISPLAY_NAME = "破甲修改器"      # 只用于对外文案
 
@@ -372,6 +372,24 @@ def resource_dir_of(root):
         p = os.path.join(root or "", *parts)
         if os.path.isdir(long_path(p)):
             return p
+    # Squirrel 布局：<root>/versions/<ver>/resources。WorkBuddy 5.x 起改成这样，
+    # 外层的 WorkBuddy.exe 只是引导器，真正的 Electron 应用在版本目录里；客户端
+    # 一升级就换一个版本目录，旧的还留着。取版本号最大的那个，别乱点一个。
+    best, best_key = "", ()
+    vers = os.path.join(root or "", "versions")
+    try:
+        names = os.listdir(long_path(vers))
+    except OSError:
+        names = []
+    for name in names:
+        cand = os.path.join(vers, name)
+        if not os.path.isdir(long_path(os.path.join(cand, "resources"))):
+            continue
+        key = version_tuple(name)
+        if not best or key >= best_key:
+            best, best_key = cand, key
+    if best:
+        return os.path.join(best, "resources")
     return os.path.join(root or "", "resources")
 
 
@@ -2797,7 +2815,7 @@ _EVERYTHING = {"tried": False, "exe": "", "sdk_ready": False, "sdk": None,
 
 
 def everything_dirs():
-    bases = [tools_dir()]          # 外挂下载来的 es.exe / DLL 放这里
+    bases = [tools_dir(), everything_app_dir()]   # 外挂下载的便携版 / es.exe 放这里
     for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
         root = os.environ.get(env)
         if not root:
@@ -3048,7 +3066,7 @@ def everything_walk(exe_name, valid, max_depth=8, steps=4):
 TOOL_ENV = "POJIA_TOOL_MIRROR"
 TOOL_DEFAULTS = {
     "busybox64.exe": ("https://frippery.org/files/busybox/busybox64.exe",),
-    "es.exe": ("https://www.voidtools.com/ES-1.1.0.27.zip",),
+    "es.exe": ("https://www.voidtools.com/ES-1.1.0.38.x64.zip",),
     "Everything64.dll": ("https://www.voidtools.com/Everything-SDK.zip",),
 }
 TOOL_MEMBER = {                 # zip 包里的路径
@@ -3087,13 +3105,19 @@ def _tool_bytes(src, name):
         return read_bytes(os.path.join(src, name))
     if not re.match(r"^https?://", src, re.I):
         return None
-    url = src if src.endswith("/") else src + "/"
+    if re.search(r"\.(zip|7z)$", src, re.I):
+        # 直给压缩包：按整包取，别在后面再拼文件名。
+        # 拼了就成了 ...ES-1.1.0.38.x64.zip/es.exe —— 404，而且看起来像「取不到」。
+        url = src
+    else:
+        url = src if src.endswith("/") else src + "/"
+        url = url + name
     try:
         import urllib.request
     except ImportError:
         return None
     try:
-        req = urllib.request.Request(url + name, headers={"User-Agent": VAULT_APP})
+        req = urllib.request.Request(url, headers={"User-Agent": VAULT_APP})
         with urllib.request.urlopen(req, timeout=30) as resp:
             return resp.read()
     except (OSError, ValueError):
@@ -3181,6 +3205,322 @@ def do_fetch_tools(names=""):
     say("")
     say("工具目录：%s" % tools_dir())
     return 1 if bad else 0
+
+
+# ---------------------------------------------------------------------------
+# 5.7b Everything 外挂（可选，点按钮才下）
+# ---------------------------------------------------------------------------
+#
+# 定位最慢的一段是「手上没有直接证据，只能把盘符全扫一遍」。Everything 常驻
+# 索引之后，一次文件名查询是毫秒级，二十个目标的兜底链整个省掉。
+#
+# 但它是第三方软件：不打包、不预装、也不在扫描时偷偷下。设置页放一个按钮，
+# 用户点了才去下便携版 —— 解到本工具的用户目录，不写系统目录、不装服务、
+# 不要管理员。启动走 -startup：只在托盘，不弹窗口。
+
+EVERYTHING_DIRNAME = "everything"
+EVERYTHING_HOME_PAGE = "https://www.voidtools.com/downloads/"
+# 便携版比安装版合适：安装版会走 UAC、会注册服务，也就谈不上「静默」。
+EVERYTHING_ZIP = {
+    "x64": "https://www.voidtools.com/Everything-1.4.1.1032.x64.zip",
+    "x86": "https://www.voidtools.com/Everything-1.4.1.1032.x86.zip",
+    "arm64": "https://www.voidtools.com/Everything-1.4.1.1032.ARM64.zip",
+}
+# 只解这几个根级文件。带目录层的一律不碰 —— zip 里的 ../ 不许落到我们目录外。
+EVERYTHING_KEEP = ("everything.exe", "everything.lng", "license.txt", "readme.txt")
+# 便携模式靠同目录的 Everything.ini 触发：配置和索引库都留在自己目录里。
+# 三个开关的意思是「别装服务、别要管理员、别弹更新」。
+EVERYTHING_INI = (
+    "[Everything]\r\n"
+    "run_as_service=0\r\n"
+    "run_as_admin=0\r\n"
+    "check_for_updates_on_startup=0\r\n"
+    "show_tray_icon=1\r\n"
+    "minimize_to_tray=1\r\n"
+)
+
+
+def everything_app_dir():
+    """外挂下载的便携版落这儿：用户目录，不进安装目录，升级也不丢。"""
+    return os.path.join(tools_dir(), EVERYTHING_DIRNAME)
+
+
+def everything_arch():
+    """x64 / x86 / arm64。不引入 platform：环境变量够用，32 位机看指针宽度。"""
+    machine = (os.environ.get("PROCESSOR_ARCHITECTURE") or "").upper()
+    if machine.startswith("ARM64"):
+        return "arm64"
+    if machine in ("X86",) or struct.calcsize("P") < 8:
+        return "x86"
+    return "x64"
+
+
+def everything_main_exe():
+    """Everything.exe 在哪。先认本机装的那份（索引是热的），再认外挂便携版。"""
+    if _EVERYTHING.get("main_tried"):
+        return _EVERYTHING.get("main", "")
+    _EVERYTHING["main_tried"] = True
+    found = ""
+    if IS_WIN and not os.environ.get("POJIA_NO_EVERYTHING"):
+        found = shutil.which("Everything.exe") or ""
+        if not found:
+            # 系统装的那份排在便携版前面：装过的人索引已经建好，先起自己下的
+            # 便携版等于另起一份空索引，白占 CPU。
+            portable = everything_app_dir()
+            order = [d for d in everything_dirs() if d != portable] + [portable]
+            for base in order:
+                probe = os.path.join(base, "Everything.exe")
+                if os.path.isfile(long_path(probe)):
+                    found = probe
+                    break
+    _EVERYTHING["main"] = found
+    return found
+
+
+def everything_running():
+    """有 Everything 进程在跑就返回 pid，没有返回 0。
+
+    必须刷新进程表：这个函数的答案决定「要不要拉起来」，拿 45 秒前的快照
+    会得出「没在跑」然后重复拉一个已经在跑的实例。
+    """
+    if not IS_WIN:
+        return 0
+    for pid, name, _cmd in process_table(force=True):
+        if (name or "").lower() == "everything.exe":
+            return int(pid or 0)
+    return 0
+
+
+def everything_launch(wait=6.0):
+    """后台静默拉起：-startup 表示不建搜索窗口，只驻留托盘。
+
+    wait 秒内没等到进程就如实返回 False —— 主程序可能在等 UAC 或在崩，
+    这时候继续等只是让扫描卡住。
+    """
+    if everything_running():
+        return True
+    exe = everything_main_exe()
+    if not exe or not os.path.isfile(long_path(exe)):
+        return False
+    if not _run_detached([exe, "-startup"]):
+        return False
+    deadline = time.time() + max(0.0, wait)
+    while time.time() < deadline:
+        if everything_running():
+            return True
+        time.sleep(0.25)
+    return bool(everything_running())
+
+
+def everything_report():
+    """一份只读现状，给设置页和 --everything status 用。不下载、不启动。"""
+    es = everything_exe()
+    main = everything_main_exe()
+    pid = everything_running()
+    enabled = False
+    try:
+        enabled = bool(load_settings().get("everything"))
+    except (OSError, ValueError):
+        enabled = False
+    return {
+        "ok": bool(main),
+        "installed": bool(main),
+        "es": es,
+        "main": main,
+        "running": bool(pid),
+        "pid": pid,
+        "portable": bool(main) and os.path.dirname(main) == everything_app_dir(),
+        "dir": everything_app_dir(),
+        "enabled": enabled,
+        "url": EVERYTHING_HOME_PAGE,
+    }
+
+
+def _everything_reset():
+    """下完/换过路径之后，三个缓存都得重新算。"""
+    _EVERYTHING.update({"tried": False, "exe": "", "main_tried": False,
+                        "main": "", "slow_until": 0.0})
+
+
+def _http_bytes(url, timeout=60):
+    """取一个 URL 的整包字节。失败抛 OSError，让调用方决定怎么说。"""
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": VAULT_APP})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _unzip_flat(data, dest, keep):
+    """只解压白名单里的根级文件，返回写出来的名字列表。
+
+    两道闸：名字必须在白名单里；成员路径不许带目录层。这样子即便下载源被
+    换成一个塞了 ../../ 的 zip，也落不到用户目录外面去。
+    """
+    import zipfile
+    wrote = []
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, ValueError):
+        return wrote
+    with zf:
+        if zf.testzip() is not None:
+            return wrote
+        for item in zf.namelist():
+            flat = item.replace("\\", "/").strip("/")
+            if "/" in flat:
+                continue
+            name = os.path.basename(flat)
+            if name.lower() not in keep:
+                continue
+            try:
+                blob = zf.read(item)
+            except (zipfile.BadZipFile, OSError, KeyError):
+                continue
+            out = os.path.join(dest, name)
+            tmp = out + ".part"
+            try:
+                with open(long_path(tmp), "wb") as fh:
+                    fh.write(blob)
+                os.replace(long_path(tmp), long_path(out))
+            except OSError:
+                remove_file(tmp)
+                continue
+            wrote.append(name)
+    return wrote
+
+
+def fetch_everything(quiet=True):
+    """下便携版 + es.exe，解到用户目录，后台拉起。返回 (成不成, 一句说明)。
+
+    只在用户点了按钮之后调用。任何一步失败都保留已有文件不删 ——
+    下了一半的目录比没有更糟，但删掉可能顺手删掉用户别的配置。
+    """
+    if not IS_WIN:
+        return False, "只有 Windows 需要这一步"
+    dest = everything_app_dir()
+    if not ensure_dir(dest):
+        return False, "建不了目录：%s" % dest
+    url = EVERYTHING_ZIP.get(everything_arch(), EVERYTHING_ZIP["x64"])
+    if not quiet:
+        say("  正在下载 %s" % url)
+    try:
+        data = _http_bytes(url, timeout=90)
+    except (OSError, ValueError) as exc:
+        return False, "下载失败：%s（也可以自己下：%s）" % (exc, EVERYTHING_HOME_PAGE)
+    if not data.startswith(b"PK\x03\x04"):
+        return False, "下载回来的不是 zip（%d 字节），地址可能变了" % len(data)
+    if not quiet:
+        say("  已下载 %d KB，解压中" % (len(data) // 1024))
+    wrote = _unzip_flat(data, dest, EVERYTHING_KEEP)
+    # 官方 zip 里主程序是小写的 everything.exe，比较必须忽略大小写，
+    # 否则「下完了却说包里没有」—— 只剩两个文件躺在目录里，看着像成功。
+    got = {n.lower(): n for n in wrote}
+    exe = os.path.join(dest, got.get("everything.exe", "Everything.exe"))
+    if "everything.exe" not in got or not os.path.isfile(long_path(exe)):
+        return False, "包里没有 Everything.exe（实际解出：%s）" % (
+            "、".join(sorted(wrote)) or "空")
+    try:
+        with open(long_path(exe), "rb") as fh:
+            if fh.read(2) != b"MZ":
+                return False, "Everything.exe 不是可执行文件"
+    except OSError as exc:
+        return False, "读不了 Everything.exe：%s" % exc
+    ini = os.path.join(dest, "Everything.ini")
+    if not os.path.isfile(long_path(ini)):
+        try:
+            with open(long_path(ini), "w", encoding="utf-8", newline="") as fh:
+                fh.write(EVERYTHING_INI)
+        except OSError:
+            pass                      # 写不了就用默认配置，最多是弹一次窗口
+    if not quiet:
+        say("  解压完成：%s" % "、".join(sorted(wrote)))
+    # es.exe 单独一个包，走已有的外挂通道
+    fetch_tool("es.exe", quiet=quiet)
+    _everything_reset()
+    started = everything_launch(wait=8.0)
+    note = "已装到 %s" % dest
+    if not everything_exe():
+        note += "；es.exe 没取到，查询还得靠它，建议再点一次或手动放一份到工具目录"
+    if started:
+        note += "；已在后台运行"
+    else:
+        note += "；没能拉起来，手动双击 Everything.exe 也行"
+    return True, note
+
+
+def everything_boot():
+    """设置里开了加速，就在扫描前把它拉起来。没开就一步都不做。"""
+    try:
+        if not load_settings().get("everything"):
+            return False
+    except (OSError, ValueError):
+        return False
+    if everything_running():
+        return True
+    return everything_launch(wait=3.0)
+
+
+def do_everything(action=""):
+    """--everything [status|install|start]。install 是用户显式点的，不是自动的。"""
+    act = (action or "status").strip().lower()
+    if act in ("install", "fetch", "download"):
+        say("")
+        ok, note = fetch_everything(quiet=False)
+        if ok:
+            # 用户点了下载，就是打算用它：顺手把加速开关打开。
+            save_settings(everything=True)
+        say("")
+        say(("  [完成] " if ok else "  [失败] ") + note)
+        rep = everything_report()
+        rep["ok"] = bool(ok)
+        _emit("#everything " + json.dumps(rep, ensure_ascii=False))
+        return 0 if ok else 1
+    if act in ("start", "launch", "up"):
+        if not everything_main_exe():
+            fail_msg("没装 Everything，先下：--everything install")
+            rep = everything_report()
+            rep["ok"] = False
+            _emit("#everything " + json.dumps(rep, ensure_ascii=False))
+            return 1
+        ok = everything_launch(wait=8.0)
+        say("  " + ("已在后台运行" if ok else "没能拉起来，手动双击 Everything.exe 试试"))
+        rep = everything_report()
+        rep["ok"] = bool(ok)
+        _emit("#everything " + json.dumps(rep, ensure_ascii=False))
+        return 0 if ok else 1
+    if act in ("off", "stop"):
+        data = save_settings(everything=False)
+        say("  已关掉加速：不再用它定位。正在跑的 Everything 不动。")
+        rep = everything_report()
+        rep["enabled"] = data["everything"]
+        rep["ok"] = True
+        _emit("#everything " + json.dumps(rep, ensure_ascii=False))
+        return 0
+    if act in ("on", "enable"):
+        data = save_settings(everything=True)
+        got = everything_launch(wait=6.0)
+        say("  已打开加速" + ("，后台已就绪" if got else "，但没能拉起 Everything"))
+        rep = everything_report()
+        rep["enabled"] = data["everything"]
+        rep["ok"] = bool(got or everything_running())
+        _emit("#everything " + json.dumps(rep, ensure_ascii=False))
+        return 0
+    rep = everything_report()
+    say("")
+    say("  Everything   %s" % ("运行中" if rep["running"]
+                                else ("已安装，没在跑" if rep["installed"] else "未安装")))
+    if rep["main"]:
+        say("  主程序       %s" % rep["main"])
+    if rep["es"]:
+        say("  命令行 es    %s" % rep["es"])
+    say("  加速开关     %s" % ("开" if rep["enabled"] else "关"))
+    say("  外挂目录     %s" % rep["dir"])
+    say("")
+    if not rep["installed"]:
+        hint("下载便携版：--everything install（也可以自己下：%s）" % rep["url"])
+    rep["ok"] = True
+    _emit("#everything " + json.dumps(rep, ensure_ascii=False))
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -6518,7 +6858,7 @@ class WorkBuddyTarget(BlockTarget):
     name = "WorkBuddy"
     rel_dir = ".workbuddy"
     envs = ()
-    procs = ("WorkBuddy",)
+    procs = ("WorkBuddy", "WorkBuddy-app")
     exe = "WorkBuddy.exe"
     dir_flag = "--wb-install"
     markers = ()
@@ -6549,10 +6889,18 @@ class WorkBuddyTarget(BlockTarget):
         return os.path.isfile(long_path(self.template_marker(root)))
 
     def is_intl(self, root):
-        if os.path.isfile(long_path(os.path.join(root, "WorkBuddyAI.exe"))):
-            return True
+        # 5.x 之后真进程叫 WorkBuddy-app.exe，版本目录里的国际版就是 *AI-app.exe
+        for name in ("WorkBuddyAI.exe", "WorkBuddyAI-app.exe"):
+            if os.path.isfile(long_path(os.path.join(root, name))):
+                return True
         base = os.path.basename(os.path.normpath(root or "")).lower()
-        return base in ("workbuddyai.app", "workbuddyai")
+        if base in ("workbuddyai.app", "workbuddyai"):
+            return True
+        # 落在 Squirrel 版本目录（5.12.1）里时，包名在往上两层的安装根上
+        if re.match(r"^\d+(?:\.\d+)*$", base):
+            up = os.path.dirname(os.path.dirname(os.path.normpath(root)))
+            return os.path.basename(up).lower() in ("workbuddyai", "workbuddyai.app")
+        return False
 
     def resolve_install(self, explicit=""):
         tried = []
@@ -8491,11 +8839,15 @@ def load_settings():
     # 启动自检默认关：开一次界面就扫二十个软件的安装目录，机械盘上能卡好几秒。
     # 想要「打开就是最新状态」的人在设置里打开它。
     scan = data.get("auto_scan")
+    # Everything 加速：默认关。开了才在扫描前把它拉起来（已在跑就不动），
+    # 没装也绝不自己去下 —— 下载只在设置页点了按钮时发生。
+    every = data.get("everything")
     return {"channel": ch, "auto_check": True if auto is None else bool(auto),
-            "auto_scan": False if scan is None else bool(scan)}
+            "auto_scan": False if scan is None else bool(scan),
+            "everything": False if every is None else bool(every)}
 
 
-def save_settings(channel=None, auto_check=None, auto_scan=None):
+def save_settings(channel=None, auto_check=None, auto_scan=None, everything=None):
     data = load_settings()
     if channel:
         data["channel"] = channel
@@ -8503,6 +8855,8 @@ def save_settings(channel=None, auto_check=None, auto_scan=None):
         data["auto_check"] = bool(auto_check)
     if auto_scan is not None:
         data["auto_scan"] = bool(auto_scan)
+    if everything is not None:
+        data["everything"] = bool(everything)
     save_json(state_path(SETTINGS_FILE), data)
     return data
 
@@ -8835,11 +9189,12 @@ def emit_update_line(ver, ch):
 
 
 def do_settings(spec=""):
-    """看 / 改设置。写成 `channel=beta auto=off scan=on` 就顺手存下来。"""
+    """看 / 改设置。写成 `channel=beta auto=off scan=on every=on` 就顺手存下来。"""
     data = load_settings()
     patch_ch = None
     patch_auto = None
     patch_scan = None
+    patch_every = None
     err = ""
     for piece in re.split(r"[,，\s]+", spec or ""):
         if not piece:
@@ -8869,24 +9224,38 @@ def do_settings(spec=""):
             else:
                 err = "scan 只有 on / off"
                 break
+        elif key in ("every", "everything", "加速", "everything-accel"):
+            if val in ("on", "1", "true", "yes", "开"):
+                patch_every = True
+            elif val in ("off", "0", "false", "no", "关"):
+                patch_every = False
+            else:
+                err = "every 只有 on / off"
+                break
         else:
             err = "不认识的设置项：%s" % key
             break
     if err:
         fail_msg(err)
         return 2
-    if patch_ch or patch_auto is not None or patch_scan is not None:
+    if (patch_ch or patch_auto is not None or patch_scan is not None
+            or patch_every is not None):
         data = save_settings(channel=patch_ch, auto_check=patch_auto,
-                             auto_scan=patch_scan)
-        say("  已保存：收%s，启动检查%s，启动自检%s"
+                             auto_scan=patch_scan, everything=patch_every)
+        say("  已保存：收%s，启动检查%s，启动自检%s，Everything 加速%s"
             % (channel_label(data["channel"]),
                "开" if data["auto_check"] else "关",
-               "开" if data["auto_scan"] else "关"))
+               "开" if data["auto_scan"] else "关",
+               "开" if data["everything"] else "关"))
     payload = {
         "version": DISPLAY_VERSION,
         "channel": data["channel"],
         "auto_check": data["auto_check"],
         "auto_scan": data["auto_scan"],
+        "everything": data["everything"],
+        # 界面要显示「未安装 / 已装没在跑 / 运行中」，就在这一行里给全，
+        # 省得设置页再单独问一次。
+        "everything_state": everything_report(),
         "channels": [{"id": k, "name": _CHANNEL_NAME[k] + "通道"}
                      for k in ("alpha", "beta", "mod")],
     }
@@ -9157,6 +9526,7 @@ def gui_main(ctx):
 
 def do_apply(ctx, targets):
     ok = skipped = failed = 0
+    everything_boot()          # 设置里开了加速就先把它拉起来，没开一步不做
     say("")
     for t in targets:
         root, src, tried = t.resolve(EXPLICIT.get(t.key, ""))
@@ -9291,6 +9661,7 @@ def do_restore(ctx, targets):
 
 
 def do_status(ctx, targets):
+    everything_boot()
     say("")
     say("%-13s %-24s %s" % ("目标", "名称", "状态"))
     for t in targets:
@@ -9378,6 +9749,7 @@ def do_status_json(ctx, targets):
     串行实测 40 秒 —— 等不起就没人点第二次。定位本身是 IO 等待，线程池并发
     扫即可；顺序按 targets 原样保留，界面按 key 对，不依赖行序。
     """
+    everything_boot()          # 开了加速就先拉起，让下面二十个目标走索引
     each = list(targets)
     rows = [None] * len(each)
 
@@ -9773,6 +10145,8 @@ def build_parser():
       choices=["install", "remove", "status"], help="运行时守卫：install / remove / status")
     a("--fetch-tools", dest="fetch_tools", nargs="?", const="", metavar="NAMES",
       help="下载外部工具（busybox64.exe / es.exe / Everything64.dll）到用户目录，不传就全要")
+    a("--everything", nargs="?", const="status", metavar="ACTION",
+      help="Everything 外挂：status / install（点了才下）/ start / on / off")
     a("--menu", action="store_true", help="进入交互菜单")
     a("--gui", action="store_true", help="进入图形界面（本机网页；不带参数启动就是它）")
     a("--version", action="store_true", help="显示版本")
@@ -9927,6 +10301,8 @@ def main(argv=None):
         return run_update(False)
     if o.settings is not None:
         return do_settings(o.settings)
+    if o.everything is not None:
+        return do_everything(o.everything)
     if o.mac_check is not None or o.resign:
         given = (o.mac_check or "").strip()
         return run_mac_check([given] if given else [], bool(o.resign))

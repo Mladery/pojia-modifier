@@ -144,6 +144,7 @@ _UPDATE_LINE = re.compile(
 _UPDATE_JSON = "#update "
 _SETTINGS_JSON = "#settings "
 _STATUS_JSON = "#status "
+_EVERYTHING_JSON = "#everything "
 # 一条流结束前补上的退出码。前端只认这个前缀，用它判断成败，不显示。
 # 为什么另发而不是看最后一行：只读动作（体检）本来就会打 [!] 提示，按字样判会误报。
 EXIT_SENTINEL = "__POJIA_EXIT__:"
@@ -247,8 +248,8 @@ def read_settings(spec=""):
     if data:
         return data
     return {"version": core_version(), "channel": _channel_of(core_version()),
-            "auto_check": True, "auto_scan": False, "channels": [],
-            "note": "读不到设置"}
+            "auto_check": True, "auto_scan": False, "everything": False,
+            "everything_state": {}, "channels": [], "note": "读不到设置"}
 
 
 def _grab_list(text, prefix):
@@ -454,6 +455,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(json.dumps({"ok": bool(rows), "rows": rows},
                                   ensure_ascii=False).encode("utf-8"))
             return
+        if self.path.startswith("/api/everything"):
+            self._json(json.dumps(read_settings(), ensure_ascii=False).encode("utf-8"))
+            return
         body = render_page().encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -482,7 +486,22 @@ class Handler(BaseHTTPRequestHandler):
                 spec.append("auto=" + ("on" if payload.get("auto_check") else "off"))
             if "auto_scan" in payload:
                 spec.append("scan=" + ("on" if payload.get("auto_scan") else "off"))
+            if "everything" in payload:
+                spec.append("every=" + ("on" if payload.get("everything") else "off"))
             data = read_settings(" ".join(spec))
+            self._json(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            return
+        if self.path.startswith("/api/everything"):
+            # 只有用户点了按钮才走到这里。install 会真去下载（约 2 MB），
+            # 下载 + 解压 + 拉起一共几秒，等它跑完再回，前端转圈就行。
+            act = str(payload.get("action") or "status").lower()
+            if act not in ("install", "start", "on", "off", "status"):
+                act = "status"
+            text = _run_core(["--everything", act], timeout=180)
+            data = read_settings()
+            state = _grab_json(text, _EVERYTHING_JSON) or {}
+            data["ok"] = bool(state.get("ok"))
+            data["log"] = text.strip()
             self._json(json.dumps(data, ensure_ascii=False).encode("utf-8"))
             return
         action = payload.get("action") or ""

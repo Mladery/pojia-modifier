@@ -114,9 +114,25 @@ macOS 上 `resources\` 这层在包的 `Contents\Resources\` 下，标志物路�
 <安装根>\Contents\Resources\app.asar.unpacked\resources\templates\workbuddy-prompt.tpl
 ```
 
-区分两个版本靠一个文件：安装根里**存在** `WorkBuddyAI.exe`（Windows）或包名是
-`WorkBuddyAI.app`（macOS）→ 属于国际版（`wbintl`）；否则属于国内版（`wb`）。这条
-判据必须双向生效，否则两个目标会互相抢同一个目录。
+**5.x 起是 Squirrel 布局**：安装根下的 `WorkBuddy.exe` 只是引导器，真正的
+Electron 应用在版本目录里，客户端一升级就换一个，旧的留着回滚：
+
+```
+<安装根>\versions\5.12.1\WorkBuddy-app.exe
+<安装根>\versions\5.12.1\resources\app.asar.unpacked\...
+```
+
+所以 `resources\` 这一层不能只按 `<根>\resources` 找，还要认
+`<根>\versions\<版本>\resources`，并且**取版本号最大的那个** —— 取第一个就会
+注进没人跑的那份。判据文件和落点都走同一个函数（`resource_dir_of`），只改一处。
+
+同一个布局还带来两个连带变化：真进程名从 `WorkBuddy.exe` 变成
+`WorkBuddy-app.exe`（进程反推要认它）；国际版判定不能只看目录名，版本目录的
+basename 是版本号，得认 `WorkBuddyAI-app.exe` 或往上两层看安装根名。
+
+区分两个版本靠一个文件：安装根里**存在** `WorkBuddyAI.exe` / `WorkBuddyAI-app.exe`
+（Windows）或包名是 `WorkBuddyAI.app`（macOS）→ 属于国际版（`wbintl`）；否则属于
+国内版（`wb`）。这条判据必须双向生效，否则两个目标会互相抢同一个目录。
 
 **数据根**：
 

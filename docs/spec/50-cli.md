@@ -121,6 +121,7 @@
 | `--check` | 只读体检 |
 | `--status` | 只读状态 |
 | `--status-json` | 只读状态，末行吐 `#status <JSON>`（界面读，见 5.3） |
+| `--everything` | Everything 外挂：`status` / `install`（点了才下）/ `start` / `on` / `off`，见 5.4 |
 | `--snapshot` | 生成当前状态快照 |
 | `--compare` | 与上次快照对比 |
 | `--update` | 检查并更新自身 |
@@ -220,6 +221,36 @@
 
 **启动自检**默认关，值存在 `state/_settings.json` 的 `auto_scan`，
 命令行 `--settings scan=on|off` 读写同一份。
+
+### 5.4 Everything 外挂（可选）
+
+定位最慢的一段是「没有直接证据时把盘符全扫一遍」。Everything 常驻索引后一次
+文件名查询是毫秒级，二十个目标的兜底链整个省掉。但它是第三方软件，规则有三条：
+
+- **不打包、不预装**。安装包里没有它。
+- **不自己下**。扫描/检测/注入三条路上都没有下载调用（测试里按源码反断言卡着）。
+- **点了才下**。设置页那块「定位加速」有一个按钮，用户按下才走
+  `--everything install`，取官方便携版 zip（约 1.8 MB）+ `es.exe`（约 250 KB），
+  解到 `%LOCALAPPDATA%\pojia-modifier\tools\everything\`，不写系统目录、不装服务、
+  不要管理员。同目录写一份 `Everything.ini` 触发便携模式，配置和索引都留在里面。
+
+```
+--everything status    看：装没装、跑没跑、加速开关
+--everything install   下便携版 + es.exe，解压后后台拉起
+--everything start     只拉起（已经装了但没跑）
+--everything on|off    加速开关，存 _settings.json 的 everything
+```
+
+开关的语义是「扫描前让它在后台跑着」：`do_status` / `do_status_json` / `do_apply`
+开头调 `everything_boot()`，开了且没跑就 `-startup` 拉起来（不建窗口，只驻留
+托盘），没开就一步都不做。关掉开关**不会**结束正在跑的 Everything —— 那是用户
+自己的程序。
+
+主程序选择顺序：先认本机装的那份（`Program Files` / 注册表 `App Paths` / PATH），
+最后才是外挂便携版。装过的人索引是热的，先起便携版等于另建一份空索引白占 CPU。
+
+界面侧对应 `GET /api/everything`（读状态）与 `POST /api/everything {"action": ...}`
+（`install` / `start` / `on` / `off`），只有后者会触发下载。
 
 ---
 

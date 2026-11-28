@@ -513,7 +513,57 @@ const CHAN_TAG = {alpha: "最早", beta: "常用", mod: "最稳"};
 
 const setChan = $("set-chan"), setAuto = $("set-auto"), setMsg = $("set-msg");
 const setScan = $("set-scan");
-let setCfg = {channel: "", auto_check: true, auto_scan: false, channels: []};
+const setEvery = $("set-every"), evBtn = $("ev-btn"), evState = $("ev-state");
+let setCfg = {channel: "", auto_check: true, auto_scan: false,
+              everything: false, everything_state: {}, channels: []};
+
+/* Everything 那张卡：一句话说清「现在是什么状态、按下去会发生什么」。
+   没装时按钮是「下载」，装了没跑是「启动」，跑着就置灰 —— 三种状态一个按钮，
+   不给第二个入口，免得用户在两处来回点。 */
+function paintEverything(){
+  const st = setCfg.everything_state || {};
+  if (!st.main && !st.es){
+    evBtn.textContent = "下载 Everything";
+    evBtn.disabled = false;
+    evState.textContent = "本机没装。点了才下（约 2 MB，装在本工具目录，不动系统目录）";
+    return;
+  }
+  if (!st.running){
+    evBtn.textContent = "后台启动";
+    evBtn.disabled = false;
+    evState.textContent = st.portable ? "已经下好，现在没在跑" : "本机已装，现在没在跑";
+    return;
+  }
+  evBtn.textContent = "运行中";
+  evBtn.disabled = true;
+  evState.textContent = (st.portable ? "外挂便携版" : "本机安装版") + "，索引可用";
+}
+
+evBtn.onclick = async () => {
+  const st = setCfg.everything_state || {};
+  const act = st.main ? "start" : "install";
+  evBtn.disabled = true;
+  evBtn.textContent = act === "install" ? "下载中…" : "启动中…";
+  evState.textContent = act === "install"
+    ? "正在下载并解压，别关这个页面"
+    : "正在拉起后台进程";
+  try{
+    const r = await fetch(`/api/everything?t=${TOKEN}`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({action: act})
+    });
+    const d = await r.json();
+    if (d && d.channel) setCfg = Object.assign({}, setCfg, d);
+    setEvery.checked = !!setCfg.everything;
+    paintEverything();
+    if (!d || !d.ok) evState.textContent = "没成。命令行里跑一次 --everything install 能看到原因";
+  }catch(e){
+    evBtn.disabled = false;
+    evBtn.textContent = act === "install" ? "重新下载" : "重新启动";
+    evState.textContent = "没跑通：连不上本地服务";
+  }
+};
 
 function drawChannels(){
   setChan.innerHTML = "";
@@ -554,6 +604,8 @@ async function saveSettings(patch){
     if (d && d.channel) setCfg = Object.assign({}, setCfg, d);
     setAuto.checked = !!setCfg.auto_check;
     setScan.checked = !!setCfg.auto_scan;
+    setEvery.checked = !!setCfg.everything;
+    paintEverything();
     flashSaved();
     probeUpdate();                 /* 通道换了，提示跟着重算 */
   }catch(e){}
@@ -568,10 +620,13 @@ async function loadSettings(){
   drawChannels();
   setAuto.checked = !!setCfg.auto_check;
   setScan.checked = !!setCfg.auto_scan;
+  setEvery.checked = !!setCfg.everything;
+  paintEverything();
 }
 
 setAuto.onchange = () => saveSettings({auto_check: setAuto.checked});
 setScan.onchange = () => saveSettings({auto_scan: setScan.checked});
+setEvery.onchange = () => saveSettings({everything: setEvery.checked});
 
 /* ── 更新提示 ────────────────────────────────────────────────
    进页面问一次「有没有新版」：只读 GitHub 的发布信息，不带任何本机内容。
@@ -693,6 +748,8 @@ function showUpgrading(){
   }catch(e){}
   setAuto.checked = !!setCfg.auto_check;
   setScan.checked = !!setCfg.auto_scan;
+  setEvery.checked = !!setCfg.everything;
+  paintEverything();
   if (setCfg.auto_scan) refreshScan();
   if (setCfg.auto_check !== false) probeUpdate();
 })();

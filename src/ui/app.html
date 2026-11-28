@@ -227,6 +227,33 @@
       </div>
     </div>
 
+    <!-- 第三方组件：不预装、不自己下，点了按钮才去取 -->
+    <div class="card" id="ev-card">
+      <div class="head">
+        <h2>定位加速</h2>
+        <span class="aside">用 Everything 的索引找安装目录，省掉全盘扫</span>
+      </div>
+      <div class="pane">
+        <label class="switchrow" for="set-every">
+          <input type="checkbox" id="set-every">
+          <span class="track" aria-hidden="true"></span>
+          <span class="txt">扫描前让 Everything 在后台跑着
+            <span>不弹窗口，只在托盘常驻。关掉只是不再用它定位，不会关掉你正在跑的 Everything。</span>
+          </span>
+        </label>
+        <div class="updline">
+          <button type="button" class="btn" id="ev-btn">下载 Everything</button>
+          <span class="updmsg" id="ev-state">正在读本机状态…</span>
+        </div>
+      </div>
+      <div class="foot">
+        <span class="tip" style="margin-left:0">第三方软件，只在点按钮时下载，装在本工具自己的目录里</span>
+        <span class="grow"></span>
+        <a class="repo" id="ev-link" href="https://www.voidtools.com/downloads/"
+           target="_blank" rel="noopener noreferrer">官网</a>
+      </div>
+    </div>
+
     <!-- 检查和安装放一块：查到了就地装，不用再跑回顶上去点那条提示 -->
     <div class="card" id="upd-card">
       <div class="head">
